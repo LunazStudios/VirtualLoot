@@ -8,7 +8,6 @@ import accieo.cobbleworkers.job.definition.Job;
 import accieo.cobbleworkers.job.definition.LootGenerationComponent;
 import accieo.cobbleworkers.services.PlayerCooldownService;
 import accieo.cobbleworkers.services.PokemonCooldownService;
-import com.cobblemon.mod.common.block.entity.PokemonPastureBlockEntity;
 import com.cobblemon.mod.common.pokemon.Pokemon;
 import com.lunazstudios.virtualloot.integration.VirtualPastureInventory;
 import net.minecraft.core.BlockPos;
@@ -29,8 +28,10 @@ import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
+import java.util.Map;
 import java.util.List;
 import java.util.UUID;
+import java.util.WeakHashMap;
 
 public final class CobbleworkersCompat {
     private static final int RANGE = 5;
@@ -41,31 +42,31 @@ public final class CobbleworkersCompat {
         "cobbleworkers:fishing_looter",
         "cobbleworkers:pickup_looter"
     );
+    private static final Map<String, Job> JOB_CACHE = new java.util.HashMap<>();
+    private static final Map<Job, List<String>> LOOT_TABLE_CACHE = new WeakHashMap<>();
 
     private CobbleworkersCompat() {
     }
 
-    public static void tick(Level world, BlockPos pos, PokemonPastureBlockEntity pasture) {
+    public static void tick(Level world, BlockPos pos, VirtualPastureInventory inventory, List<VirtualPastureInventory.CachedPokemon> cachedPokemon) {
         if (!(world instanceof ServerLevel serverLevel)) {
             return;
         }
 
-        boolean hasWater = hasWaterWithAir(serverLevel, pos);
-        boolean hasArchaeologyBlock = hasArchaeologyBlockWithAir(serverLevel, pos);
-        VirtualPastureInventory inventory = (VirtualPastureInventory) (Object) pasture;
+        Environment environment = scanEnvironment(serverLevel, pos);
 
-        for (PokemonPastureBlockEntity.Tethering tethering : pasture.getTetheredPokemon()) {
-            Pokemon pokemon = tethering.getPokemon();
+        for (VirtualPastureInventory.CachedPokemon cached : cachedPokemon) {
+            Pokemon pokemon = cached.pokemon();
             if (pokemon == null || pokemon.isFainted()) {
                 continue;
             }
 
             for (String jobId : JOBS) {
-                Job job = JobRegistry.INSTANCE.get(jobId);
-                if (job == null || !environmentMatches(jobId, hasWater, hasArchaeologyBlock) || isOnCooldown(job, pokemon.getUuid(), tethering.getPlayerId(), serverLevel.getGameTime())) {
+                Job job = job(jobId);
+                if (job == null || !environmentMatches(jobId, environment.hasWater(), environment.hasArchaeologyBlock()) || isOnCooldown(job, pokemon.getUuid(), cached.playerId(), serverLevel.getGameTime())) {
                     continue;
                 }
-                if (!CobbleworkersPokemonRequirements.matches(serverLevel, pokemon, job.getRequirements(), hasWater)) {
+                if (!CobbleworkersPokemonRequirements.matches(serverLevel, pokemon, job.getRequirements(), environment.hasWater())) {
                     continue;
                 }
 
@@ -73,7 +74,7 @@ public final class CobbleworkersCompat {
                 if (!generated.isEmpty() && !inventory.virtualloot$insertGenerated(generated)) {
                     continue;
                 }
-                markCooldown(job, pokemon.getUuid(), tethering.getPlayerId(), serverLevel.getGameTime());
+                markCooldown(job, pokemon.getUuid(), cached.playerId(), serverLevel.getGameTime());
             }
         }
     }
@@ -86,30 +87,33 @@ public final class CobbleworkersCompat {
         };
     }
 
-    private static boolean hasWaterWithAir(ServerLevel world, BlockPos origin) {
-        return hasBlockWithAir(world, origin, state -> state.getFluidState().is(Fluids.WATER));
-    }
-
-    private static boolean hasArchaeologyBlockWithAir(ServerLevel world, BlockPos origin) {
-        return hasBlockWithAir(world, origin, state -> state.is(ARCHAEOLOGY_BLOCKS));
-    }
-
-    private static boolean hasBlockWithAir(ServerLevel world, BlockPos origin, BlockMatcher matcher) {
+    private static Environment scanEnvironment(ServerLevel world, BlockPos origin) {
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        BlockPos.MutableBlockPos above = new BlockPos.MutableBlockPos();
+        boolean hasWater = false;
+        boolean hasArchaeologyBlock = false;
         for (int x = origin.getX() - RANGE; x <= origin.getX() + RANGE; x++) {
             for (int y = origin.getY() - RANGE; y <= origin.getY() + RANGE; y++) {
                 for (int z = origin.getZ() - RANGE; z <= origin.getZ() + RANGE; z++) {
                     cursor.set(x, y, z);
-                    if (!world.hasChunkAt(cursor) || !world.hasChunkAt(cursor.above())) {
+                    above.set(x, y + 1, z);
+                    if (!world.hasChunkAt(cursor) || !world.hasChunkAt(above)) {
                         continue;
                     }
-                    if (matcher.matches(world.getBlockState(cursor)) && world.getBlockState(cursor.above()).isAir()) {
-                        return true;
+                    BlockState state = world.getBlockState(cursor);
+                    boolean waterCandidate = !hasWater && state.getFluidState().is(Fluids.WATER);
+                    boolean archaeologyCandidate = !hasArchaeologyBlock && state.is(ARCHAEOLOGY_BLOCKS);
+                    if ((waterCandidate || archaeologyCandidate) && world.getBlockState(above).isAir()) {
+                        hasWater |= waterCandidate;
+                        hasArchaeologyBlock |= archaeologyCandidate;
+                        if (hasWater && hasArchaeologyBlock) {
+                            return new Environment(true, true);
+                        }
                     }
                 }
             }
         }
-        return false;
+        return new Environment(hasWater, hasArchaeologyBlock);
     }
 
     private static List<ItemStack> generateLoot(ServerLevel world, BlockPos pos, Job job) {
@@ -137,13 +141,32 @@ public final class CobbleworkersCompat {
     }
 
     private static List<String> lootTables(Job job) {
+        List<String> cached = LOOT_TABLE_CACHE.get(job);
+        if (cached != null) {
+            return cached;
+        }
+
         List<String> lootTables = new ArrayList<>();
         for (CompiledComponent compiled : job.getComponents()) {
             if (compiled.getComponent() instanceof LootGenerationComponent loot && loot.getContext() == LootGenerationContext.STATIC_TABLE && loot.getLootTables() != null) {
                 lootTables.addAll(loot.getLootTables());
             }
         }
-        return lootTables;
+        List<String> immutable = List.copyOf(lootTables);
+        LOOT_TABLE_CACHE.put(job, immutable);
+        return immutable;
+    }
+
+    private static Job job(String jobId) {
+        Job cached = JOB_CACHE.get(jobId);
+        if (cached != null) {
+            return cached;
+        }
+        Job resolved = JobRegistry.INSTANCE.get(jobId);
+        if (resolved != null) {
+            JOB_CACHE.put(jobId, resolved);
+        }
+        return resolved;
     }
 
     private static boolean isOnCooldown(Job job, UUID pokemonId, UUID playerId, long gameTime) {
@@ -164,7 +187,6 @@ public final class CobbleworkersCompat {
         PokemonCooldownService.INSTANCE.markExecuted(pokemonId, job.getId(), gameTime, cooldownTicks);
     }
 
-    private interface BlockMatcher {
-        boolean matches(BlockState state);
+    private record Environment(boolean hasWater, boolean hasArchaeologyBlock) {
     }
 }

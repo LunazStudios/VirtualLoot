@@ -3,11 +3,9 @@ package com.lunazstudios.virtualloot.loot;
 import com.cobblemon.mod.common.api.drop.DropEntry;
 import com.cobblemon.mod.common.api.drop.DropTable;
 import com.cobblemon.mod.common.api.drop.ItemDropEntry;
-import com.cobblemon.mod.common.block.entity.PokemonPastureBlockEntity;
 import com.cobblemon.mod.common.pokemon.Pokemon;
 import com.lunazstudios.virtualloot.config.PastureLootConfig;
 import com.lunazstudios.virtualloot.integration.VirtualPastureInventory;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
@@ -21,44 +19,36 @@ public final class PastureLootGenerator {
     private PastureLootGenerator() {
     }
 
-    public static void tick(Level world, BlockPos pos, PokemonPastureBlockEntity pasture) {
+    public static void tick(Level world, VirtualPastureInventory inventory, List<VirtualPastureInventory.CachedPokemon> cachedPokemon, int elapsedTicks) {
         if (!(world instanceof ServerLevel serverLevel)) {
             return;
         }
 
         PastureLootConfig config = PastureLootConfig.get();
-        VirtualPastureInventory inventory = (VirtualPastureInventory) (Object) pasture;
-        boolean changed = false;
-
-        for (PokemonPastureBlockEntity.Tethering tethering : pasture.getTetheredPokemon()) {
-            if (serverLevel.random.nextDouble() >= config.dropChancePerTick()) {
-                continue;
-            }
-
-            Pokemon pokemon = tethering.getPokemon();
+        for (VirtualPastureInventory.CachedPokemon cached : cachedPokemon) {
+            Pokemon pokemon = cached.pokemon();
             if (pokemon == null || pokemon.isFainted()) {
                 continue;
             }
 
-            DropTable dropTable = pokemon.getForm().getDrops();
-            List<DropEntry> drops = dropTable.getDrops(dropTable.getAmount(), pokemon);
-            if (drops.isEmpty()) {
-                continue;
-            }
-
-            DropEntry drop = drops.get(serverLevel.random.nextInt(drops.size()));
-            if (!(drop instanceof ItemDropEntry itemDrop)) {
-                continue;
-            }
-
-            ItemStack stack = createStack(serverLevel, itemDrop, config);
-            if (!stack.isEmpty() && inventory.virtualloot$insertGenerated(stack)) {
-                changed = true;
+            for (int tick = 0; tick < elapsedTicks; tick++) {
+                if (serverLevel.random.nextDouble() < config.dropChancePerTick()) {
+                    generateDrop(serverLevel, inventory, pokemon, config);
+                }
             }
         }
+    }
 
-        if (changed) {
-            pasture.setChanged();
+    private static void generateDrop(ServerLevel world, VirtualPastureInventory inventory, Pokemon pokemon, PastureLootConfig config) {
+        DropTable dropTable = pokemon.getForm().getDrops();
+        List<DropEntry> drops = dropTable.getDrops(dropTable.getAmount(), pokemon);
+        if (drops.isEmpty()) {
+            return;
+        }
+
+        DropEntry drop = drops.get(world.random.nextInt(drops.size()));
+        if (drop instanceof ItemDropEntry itemDrop) {
+            inventory.virtualloot$insertGenerated(createStack(world, itemDrop, config));
         }
     }
 

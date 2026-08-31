@@ -23,7 +23,6 @@ import net.minecraft.world.level.storage.LevelResource;
 
 import java.io.File;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -34,26 +33,38 @@ public final class CobbreedingCompat {
     private CobbreedingCompat() {
     }
 
-    public static void tick(Level world, BlockPos pos, BlockState state, PokemonPastureBlockEntity pasture) {
+    public static void tick(Level world, BlockPos pos, BlockState state, PokemonPastureBlockEntity pasture, List<VirtualPastureInventory.CachedPokemon> cachedPokemon, int elapsedTicks) {
         if (!(world instanceof ServerLevel serverLevel) || !state.hasProperty(CustomProperties.BREEDING_ACTIVATED)) {
             return;
         }
 
         VirtualPastureInventory inventory = (VirtualPastureInventory) (Object) pasture;
-        List<Pokemon> pokemon = pokemonIn(pasture);
-        if (serverLevel.getGameTime() % Cobbreeding.config.getMirrorHerbTimeInTicks() == 0) {
+        List<Pokemon> pokemon = cachedPokemon.stream().map(VirtualPastureInventory.CachedPokemon::pokemon).toList();
+        long gameTime = serverLevel.getGameTime();
+        int mirrorHerbTicks = Cobbreeding.config.getMirrorHerbTimeInTicks();
+        long mirrorHerbApplications = mirrorHerbTicks > 0
+            ? Math.floorDiv(gameTime, mirrorHerbTicks) - Math.floorDiv(gameTime - elapsedTicks, mirrorHerbTicks)
+            : 0L;
+        for (long application = 0; application < mirrorHerbApplications; application++) {
             BreedingUtilities.applyMirrorHerb(pokemon);
         }
 
+        if (!state.getValue(CustomProperties.BREEDING_ACTIVATED)) {
+            inventory.virtualloot$setCobbreedingTime(-1L);
+            return;
+        }
+
+        // Re-evaluate compatibility once per processing interval so that a pair
+        // being removed or becoming incompatible resets the timer promptly.
         Collection<Map.Entry<FormData, List<Pair<Pokemon, Pokemon>>>> possibleEggs = BreedingUtilities.getPossibleEggs(pokemon);
-        if (!state.getValue(CustomProperties.BREEDING_ACTIVATED) || possibleEggs.isEmpty()) {
+        if (possibleEggs.isEmpty()) {
             inventory.virtualloot$setCobbreedingTime(-1L);
             return;
         }
 
         long pastureTime = inventory.virtualloot$getCobbreedingTime();
         if (pastureTime < 0L) {
-            pastureTime = serverLevel.getGameTime();
+            pastureTime = gameTime;
             inventory.virtualloot$setCobbreedingTime(pastureTime);
         }
 
@@ -63,7 +74,11 @@ public final class CobbreedingCompat {
             inventory.virtualloot$setCobbreedingRequiredTicks(requiredTicks);
         }
 
-        long timeDifference = serverLevel.getGameTime() - pastureTime;
+        long timeDifference = gameTime - pastureTime;
+        if (timeDifference < requiredTicks) {
+            return;
+        }
+
         boolean eggCreated = false;
         while (timeDifference >= requiredTicks) {
             ItemStack egg = createEgg(possibleEggs);
@@ -78,7 +93,7 @@ public final class CobbreedingCompat {
         }
 
         if (eggCreated) {
-            inventory.virtualloot$setCobbreedingTime(serverLevel.getGameTime());
+            inventory.virtualloot$setCobbreedingTime(gameTime);
             updateHasEgg(serverLevel, pos, state, true);
             serverLevel.playSound(null, pos, SoundEvents.CHICKEN_EGG, SoundSource.BLOCKS, 1.0F, 1.0F);
             pasture.setChanged();
@@ -98,17 +113,6 @@ public final class CobbreedingCompat {
             File playerFile = path.resolve(ownerUuid.toString().substring(0, 2)).resolve(ownerUuid.toString()).toFile();
             CobbreedingFile.removeCompoundTag(playerFile, pos.toString());
         }
-    }
-
-    private static List<Pokemon> pokemonIn(PokemonPastureBlockEntity pasture) {
-        List<Pokemon> pokemon = new ArrayList<>();
-        for (PokemonPastureBlockEntity.Tethering tethering : pasture.getTetheredPokemon()) {
-            Pokemon tethered = tethering.getPokemon();
-            if (tethered != null) {
-                pokemon.add(tethered);
-            }
-        }
-        return pokemon;
     }
 
     private static ItemStack createEgg(Collection<Map.Entry<FormData, List<Pair<Pokemon, Pokemon>>>> possibleEggs) {

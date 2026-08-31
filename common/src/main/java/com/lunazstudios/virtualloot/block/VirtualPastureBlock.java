@@ -75,11 +75,13 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
+import java.util.List;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 
 @SuppressWarnings("deprecation")
 public final class VirtualPastureBlock extends BaseEntityBlock implements SimpleWaterloggedBlock {
+    private static final int PROCESS_INTERVAL_TICKS = 20;
     public static final MapCodec<VirtualPastureBlock> CODEC = simpleCodec(VirtualPastureBlock::new);
     public static final BooleanProperty LOOT_ENABLED = BooleanProperty.create("loot_enabled");
     private static final Component INVENTORY_TITLE = Component.translatable("container.virtualloot.virtual_pasture");
@@ -228,26 +230,30 @@ public final class VirtualPastureBlock extends BaseEntityBlock implements Simple
             pasture.checkPokemon();
         }
 
-        pasture.getTetheredPokemon().stream()
-            .map(PokemonPastureBlockEntity.Tethering::getPokemon)
-            .filter(java.util.Objects::nonNull)
-            .forEach(pokemon -> {
-                if (pokemon.getCurrentFullness() > 0) {
-                    pokemon.tickMetabolism(1);
-                }
-                if (!pokemon.getInteractionCooldowns().isEmpty()) {
-                    pokemon.tickInteractionCooldown(1);
-                }
-            });
+        if (Math.floorMod(world.getGameTime() + pos.asLong(), PROCESS_INTERVAL_TICKS) != 0) {
+            return;
+        }
+
+        VirtualPastureInventory inventory = (VirtualPastureInventory) (Object) pasture;
+        List<VirtualPastureInventory.CachedPokemon> cachedPokemon = inventory.virtualloot$getCachedPokemon(world.getGameTime());
+        for (VirtualPastureInventory.CachedPokemon cached : cachedPokemon) {
+            var pokemon = cached.pokemon();
+            for (int tick = 0; tick < PROCESS_INTERVAL_TICKS && pokemon.getCurrentFullness() > 0; tick++) {
+                pokemon.tickMetabolism(1);
+            }
+            if (!pokemon.getInteractionCooldowns().isEmpty()) {
+                pokemon.tickInteractionCooldown(PROCESS_INTERVAL_TICKS);
+            }
+        }
 
         if (isLootEnabled(state)) {
-            PastureLootGenerator.tick(world, pos, pasture);
+            PastureLootGenerator.tick(world, inventory, cachedPokemon, PROCESS_INTERVAL_TICKS);
             if (VirtualLootCompat.isCobbleworkersLoaded()) {
-                CobbleworkersCompat.tick(world, pos, pasture);
+                CobbleworkersCompat.tick(world, pos, inventory, cachedPokemon);
             }
         }
         if (VirtualLootCompat.isCobbreedingLoaded()) {
-            CobbreedingCompat.tick(world, pos, state, pasture);
+            CobbreedingCompat.tick(world, pos, state, pasture, cachedPokemon, PROCESS_INTERVAL_TICKS);
         }
         setOnState(world, pos, state, hasLinkedViewer(world, pos));
     }
