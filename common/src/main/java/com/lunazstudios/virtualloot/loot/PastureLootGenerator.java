@@ -4,18 +4,27 @@ import com.cobblemon.mod.common.api.drop.DropEntry;
 import com.cobblemon.mod.common.api.drop.DropTable;
 import com.cobblemon.mod.common.api.drop.ItemDropEntry;
 import com.cobblemon.mod.common.pokemon.Pokemon;
+import com.google.gson.JsonElement;
+import com.lunazstudios.virtualloot.VirtualLoot;
 import com.lunazstudios.virtualloot.config.PastureLootConfig;
 import com.lunazstudios.virtualloot.integration.VirtualPastureInventory;
+import com.mojang.serialization.JsonOps;
+import net.minecraft.core.component.DataComponentMap;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.RegistryOps;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 
+import java.lang.reflect.Method;
 import java.util.List;
 
 public final class PastureLootGenerator {
+    // Cobblemon 1.7.3 returns a DataComponentMap; 1.8 returns registry-dependent JSON.
+    private static final Method DROP_COMPONENTS = findDropComponents();
+
     private PastureLootGenerator() {
     }
 
@@ -69,12 +78,35 @@ public final class PastureLootGenerator {
         }
 
         ItemStack stack = new ItemStack(item, count);
-        if (drop.getComponents() != null) {
-            DataComponentPatch.Builder builder = DataComponentPatch.builder();
-            drop.getComponents().forEach(builder::set);
-            stack.applyComponentsAndValidate(builder.build());
-        }
+        applyDropComponents(world, drop, stack);
         return stack;
+    }
+
+    private static void applyDropComponents(ServerLevel world, ItemDropEntry drop, ItemStack stack) {
+        Object components;
+        try {
+            components = DROP_COMPONENTS.invoke(drop);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Could not read Cobblemon drop components", e);
+        }
+
+        if (components instanceof DataComponentMap map) {
+            DataComponentPatch.Builder builder = DataComponentPatch.builder();
+            map.forEach(builder::set);
+            stack.applyComponentsAndValidate(builder.build());
+        } else if (components instanceof JsonElement json) {
+            DataComponentPatch.CODEC.parse(RegistryOps.create(JsonOps.INSTANCE, world.registryAccess()), json)
+                .ifSuccess(stack::applyComponentsAndValidate)
+                .ifError(error -> VirtualLoot.LOGGER.error("Invalid drop components for {}: {}", drop.getItem(), error.message()));
+        }
+    }
+
+    private static Method findDropComponents() {
+        try {
+            return ItemDropEntry.class.getMethod("getComponents");
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException("Missing Cobblemon drop components accessor", e);
+        }
     }
 
     private static int quantity(ServerLevel world, ItemDropEntry drop) {
