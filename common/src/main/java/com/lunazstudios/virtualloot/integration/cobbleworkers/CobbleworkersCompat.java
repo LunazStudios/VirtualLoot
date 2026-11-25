@@ -28,8 +28,8 @@ import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
-import java.util.Map;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.WeakHashMap;
 
@@ -42,7 +42,6 @@ public final class CobbleworkersCompat {
         "cobbleworkers:fishing_looter",
         "cobbleworkers:pickup_looter"
     );
-    private static final Map<String, Job> JOB_CACHE = new java.util.HashMap<>();
     private static final Map<Job, List<String>> LOOT_TABLE_CACHE = new WeakHashMap<>();
 
     private CobbleworkersCompat() {
@@ -62,11 +61,11 @@ public final class CobbleworkersCompat {
             }
 
             for (String jobId : JOBS) {
-                Job job = job(jobId);
+                Job job = JobRegistry.INSTANCE.get(jobId);
                 if (job == null || !environmentMatches(jobId, environment.hasWater(), environment.hasArchaeologyBlock()) || isOnCooldown(job, pokemon.getUuid(), cached.playerId(), serverLevel.getGameTime())) {
                     continue;
                 }
-                if (!CobbleworkersPokemonRequirements.matches(serverLevel, pokemon, job.getRequirements(), environment.hasWater())) {
+                if (!CobbleworkersJobRequirements.matches(job, serverLevel, pokemon, environment.hasWater())) {
                     continue;
                 }
 
@@ -155,18 +154,6 @@ public final class CobbleworkersCompat {
         List<String> immutable = List.copyOf(lootTables);
         LOOT_TABLE_CACHE.put(job, immutable);
         return immutable;
-    }
-
-    private static Job job(String jobId) {
-        Job cached = JOB_CACHE.get(jobId);
-        if (cached != null) {
-            return cached;
-        }
-        Job resolved = JobRegistry.INSTANCE.get(jobId);
-        if (resolved != null) {
-            JOB_CACHE.put(jobId, resolved);
-        }
-        return resolved;
     }
 
     private static boolean isOnCooldown(Job job, UUID pokemonId, UUID playerId, long gameTime) {
