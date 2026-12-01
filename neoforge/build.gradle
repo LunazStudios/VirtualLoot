@@ -59,6 +59,7 @@ processResources {
     inputs.property 'cobbreeding_neoforge_version_range', rootProject.cobbreeding_neoforge_version_range
 
     from(rootProject.file('common/src/main/resources/icon.png'))
+    from(rootProject.file('LICENSE.txt'))
 
     filesMatching('META-INF/neoforge.mods.toml') {
         expand version: project.version,

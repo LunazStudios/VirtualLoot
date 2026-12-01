@@ -11,6 +11,8 @@ import java.util.Set;
 public final class VirtualLootMixinPlugin implements IMixinConfigPlugin {
     private static final String COBBREEDING_PACKAGE = "com.lunazstudios.virtualloot.mixin.cobbreeding.";
 
+    private static final String COBBLEWORKERS_PACKAGE = "com.lunazstudios.virtualloot.mixin.cobbleworkers.";
+
     @Override
     public void onLoad(String mixinPackage) {
     }
@@ -22,6 +24,9 @@ public final class VirtualLootMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.startsWith(COBBLEWORKERS_PACKAGE)) {
+            return VirtualLootCompat.isCobbleworkersClassAvailable();
+        }
         return !mixinClassName.startsWith(COBBREEDING_PACKAGE) || VirtualLootCompat.isCobbreedingClassAvailable();
     }
 

@@ -42,11 +42,17 @@ public abstract class PokemonPastureBlockEntityMixin implements VirtualPastureIn
     @Unique
     private static final int[] VIRTUALLOOT$NO_SLOTS = new int[0];
     @Unique
+    private static final int VIRTUALLOOT$POKEMON_CACHE_TICKS = 20;
+    @Unique
     private final NonNullList<ItemStack> virtualloot$items = NonNullList.withSize(VIRTUALLOOT$SIZE, ItemStack.EMPTY);
     @Unique
     private long virtualloot$cobbreedingTime = -1L;
     @Unique
     private int virtualloot$cobbreedingRequiredTicks = -1;
+    @Unique
+    private List<VirtualPastureInventory.CachedPokemon> virtualloot$cachedPokemon = List.of();
+    @Unique
+    private long virtualloot$pokemonCacheTime = Long.MIN_VALUE;
 
     @Shadow(remap = false)
     public abstract List<PokemonPastureBlockEntity.Tethering> getTetheredPokemon();
@@ -63,6 +69,32 @@ public abstract class PokemonPastureBlockEntityMixin implements VirtualPastureIn
     @Override
     public NonNullList<ItemStack> virtualloot$getItems() {
         return virtualloot$items;
+    }
+
+    @Override
+    public List<VirtualPastureInventory.CachedPokemon> virtualloot$getCachedPokemon(long gameTime) {
+        if (virtualloot$pokemonCacheTime != Long.MIN_VALUE
+            && gameTime >= virtualloot$pokemonCacheTime
+            && gameTime - virtualloot$pokemonCacheTime < VIRTUALLOOT$POKEMON_CACHE_TICKS) {
+            return virtualloot$cachedPokemon;
+        }
+
+        List<VirtualPastureInventory.CachedPokemon> refreshed = new ArrayList<>(getTetheredPokemon().size());
+        for (PokemonPastureBlockEntity.Tethering tethering : getTetheredPokemon()) {
+            Pokemon pokemon = tethering.getPokemon();
+            if (pokemon != null) {
+                refreshed.add(new VirtualPastureInventory.CachedPokemon(pokemon, tethering.getPlayerId()));
+            }
+        }
+        virtualloot$cachedPokemon = List.copyOf(refreshed);
+        virtualloot$pokemonCacheTime = gameTime;
+        return virtualloot$cachedPokemon;
+    }
+
+    @Override
+    public void virtualloot$invalidatePokemonCache() {
+        virtualloot$cachedPokemon = List.of();
+        virtualloot$pokemonCacheTime = Long.MIN_VALUE;
     }
 
     @Override
@@ -177,6 +209,7 @@ public abstract class PokemonPastureBlockEntityMixin implements VirtualPastureIn
 
     @Inject(method = "loadAdditional", at = @At("TAIL"))
     private void virtualloot$loadInventory(CompoundTag tag, HolderLookup.Provider registries, CallbackInfo ci) {
+        virtualloot$invalidatePokemonCache();
         if (tag.contains("VirtualLootInventory", CompoundTag.TAG_COMPOUND)) {
             ContainerHelper.loadAllItems(tag.getCompound("VirtualLootInventory"), virtualloot$items, registries);
         }
@@ -218,12 +251,23 @@ public abstract class PokemonPastureBlockEntityMixin implements VirtualPastureIn
 
         pokemon.setTetheringId(tetheringId);
         getTetheredPokemon().add(tethering);
+        virtualloot$invalidatePokemonCache();
         OpenPasturePacket.PasturePokemonDataDTO dto = tethering.toDTO(player);
         if (dto != null) {
             new PokemonPasturedPacket(dto).sendToPlayer(player);
         }
         pasture.setChanged();
         cir.setReturnValue(true);
+    }
+
+    @Inject(method = {"checkPokemon", "releasePokemon", "onBroken"}, at = @At("TAIL"), remap = false)
+    private void virtualloot$invalidatePokemonCacheAfterUpdate(CallbackInfo ci) {
+        virtualloot$invalidatePokemonCache();
+    }
+
+    @Inject(method = "releaseAllPokemon", at = @At("TAIL"), remap = false)
+    private void virtualloot$invalidatePokemonCacheAfterReleaseAll(UUID playerId, CallbackInfoReturnable<List<UUID>> cir) {
+        virtualloot$invalidatePokemonCache();
     }
 
     @Unique
